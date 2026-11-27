@@ -67,7 +67,10 @@ class _CountingReader:
         return self._hasher.hexdigest()
 
     def close(self) -> None:
-        close = getattr(self.raw, "close", None)
+        try:
+            close = getattr(self.raw, "close", None)
+        except Exception as exc:
+            raise TarInputError(INVALID_INPUT, "source stream close inspection failed with " + exc.__class__.__name__)
         if close is not None:
             try:
                 close()
