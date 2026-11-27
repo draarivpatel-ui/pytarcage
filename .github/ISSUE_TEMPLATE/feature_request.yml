@@ -1,0 +1,19 @@
+name: Feature request
+description: Request a bounded feature or hardening improvement
+title: "[feature]: "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What use case or threat model is not handled well today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What behavior do you propose, and how does it stay fail closed by default?
+    validations:
+      required: true
