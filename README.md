@@ -23,7 +23,7 @@ Supported input is a raw `.tar` stream or a tar stream compressed as gzip, bzip2
 
 Supported member types for extraction are regular files and directories. Symlinks and hardlinks can be enabled explicitly and are extracted only after strict confinement checks. Devices, FIFOs, sockets, sparse files, contiguous files, unknown types, encrypted or compressed member payloads, and format extensions outside the documented parser scope are never extracted.
 
-The API accepts bytes-like objects, filesystem paths, and binary streams. Path sources are streamed. Non-seekable streams are buffered only up to `max_compressed_bytes`; the cap is checked before copying bytes-like input.
+The API accepts bytes-like objects, filesystem paths, and binary streams. Inspection streams path sources. Extraction first reads one immutable snapshot of a path source, capped by `max_compressed_bytes`, so a swapped or mutated archive cannot race the verification and write passes. Non-seekable streams are buffered only up to `max_compressed_bytes`; the cap is checked before copying bytes-like input.
 
 Tar does not store a per-member CRC. Inspection therefore validates structure, metadata, bounds, paths, links, and EOF hygiene. Extraction verifies exact member byte counts while streaming the second pass.
 
@@ -172,7 +172,7 @@ The typed exception hierarchy is `TarCageError` with `TarInputError`, `TarOption
 
 ## Test evidence and development
 
-The offline unittest suite contains 1078 real tests covering ustar, PAX, GNU metadata, V7 headers, gzip, bzip2 and xz streaming bounds, tar-slip variants, symlink and hardlink escapes, special files, mode hardening, Unicode and Windows path attacks, real temporary-directory extraction, CLI behavior, distribution packaging, and repository hygiene. All 1078 tests passed in the local verification run for this commit.
+The offline unittest suite contains 1102 real tests covering ustar, PAX, GNU metadata, V7 headers, gzip, bzip2 and xz streaming bounds, tar-slip variants, symlink and hardlink escapes, special files, mode hardening, Unicode and Windows path attacks, real temporary-directory extraction, CLI behavior, distribution packaging, and repository hygiene. All 1102 tests passed in the local verification run for this commit.
 
 Run the suite with:
 

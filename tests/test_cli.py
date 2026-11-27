@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 
+from pytarcage.cli import neutralize_text
+
 from _support import TarCageTestCase, make_entry, make_tar, simple_file_tar
 
 
@@ -263,7 +265,7 @@ class TestCliOutputNeutralization(CliCase):
 
 
 def _add_neutralization_tests() -> None:
-    payloads = ["bad\x1b[31mname", "bad\nname", "bad\u202ename", "bad\x07name"]
+    payloads = ["bad\x1b[31mname", "bad\nname", "bad\u202ename", "bad\x07name", "bad\x9bname"]
     for index, payload in enumerate(payloads):
         def test(self, payload=payload):
             archive_path = self.write_archive(simple_file_tar(payload, b"x"))
@@ -272,7 +274,24 @@ def _add_neutralization_tests() -> None:
             output = result.stdout.decode("utf-8", "replace") + result.stderr.decode("utf-8", "replace")
             self.assertNotIn("\x1b[31m", output)
             self.assertNotIn("\u202e", output)
+            self.assertNotIn("\x9b", output)
         setattr(TestCliOutputNeutralization, "test_neutralized_output_%02d" % index, test)
+
+    def test_c1_control_is_escaped(self):
+        self.assertEqual("\\u009B", neutralize_text("\x9b"))
+    TestCliOutputNeutralization.test_c1_control_is_escaped = test_c1_control_is_escaped
+
+    def test_argparse_unrecognized_argument_is_neutralized(self):
+        hostile = "--wat\n\x1b[31m\u202e\x9b"
+        result = run_cli(["inspect", "missing-archive", hostile])
+        self.assertEqual(2, result.returncode)
+        output = result.stderr.decode("utf-8", "replace")
+        self.assertNotIn(hostile, output)
+        self.assertNotIn("\x1b[31m", output)
+        self.assertNotIn("\u202e", output)
+        self.assertNotIn("\x9b", output)
+        self.assertIn("\\u009B", output)
+    TestCliOutputNeutralization.test_argparse_unrecognized_argument_is_neutralized = test_argparse_unrecognized_argument_is_neutralized
 
 
 _add_neutralization_tests()

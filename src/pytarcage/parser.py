@@ -60,7 +60,14 @@ def _decode_utf8(raw: bytes, label: str, entry_name: Optional[str] = None) -> st
 
 
 def _fixed_string(field: bytes, label: str, entry_name: Optional[str] = None) -> str:
-    return _decode_utf8(field.split(b"\x00", 1)[0], label, entry_name)
+    terminator = field.find(b"\x00")
+    if terminator < 0:
+        raw = field
+    else:
+        if any(field[terminator + 1 :]):
+            _fail(MALFORMED_TAR, label + " has non-zero bytes after its NUL terminator", entry_name)
+        raw = field[:terminator]
+    return _decode_utf8(raw, label, entry_name)
 
 
 def _parse_number(field: bytes, label: str, entry_name: Optional[str] = None) -> int:
@@ -78,12 +85,18 @@ def _parse_number(field: bytes, label: str, entry_name: Optional[str] = None) ->
 
     digits = []
     terminated = False
+    nul_before_digits = False
     for byte in field:
         if 48 <= byte <= 55:
-            if terminated:
+            if terminated or nul_before_digits:
                 _fail(MALFORMED_TAR, label + " has octal digits after its terminator", entry_name)
             digits.append(byte)
-        elif byte in (0, 32):
+        elif byte == 0:
+            if digits:
+                terminated = True
+            else:
+                nul_before_digits = True
+        elif byte == 32:
             if digits:
                 terminated = True
         else:
@@ -118,7 +131,12 @@ def _padding_size(size: int) -> int:
 
 
 def _parse_pax_decimal(value: str, key: str, entry_name: Optional[str]) -> int:
-    if not value or not value.isdigit() or (len(value) > 1 and value.startswith("0")):
+    if (
+        not value
+        or not value.isdigit()
+        or (len(value) > 1 and value.startswith("0"))
+        or len(value) > 19
+    ):
         _fail(PAX_MALFORMED, "PAX " + key + " is not a canonical non-negative decimal integer", entry_name)
     number = int(value, 10)
     if number > _MAX_NUMBER:
@@ -389,7 +407,8 @@ class TarStreamParser:
         if any(key.startswith("GNU.sparse") for key in effective_pax):
             _fail(UNSUPPORTED_FORMAT, "GNU sparse PAX entries are not supported")
 
-        header_name = values["name"]
+        raw_header_name = values["name"]
+        header_name = raw_header_name
         if values["prefix"]:
             header_name = values["prefix"] + "/" + header_name
         selected_name = header_name
@@ -400,8 +419,8 @@ class TarStreamParser:
             if self._pending_longname is not None and self._pending_longname != pax_path:
                 _fail(PAX_CONFLICT, "PAX path conflicts with GNU long name", self._pending_longname)
             if header_name != pax_path:
-                encoded_header = header_name.encode("utf-8")
-                truncation_like = len(encoded_header) == 100 and pax_path.startswith(header_name)
+                encoded_raw_name = raw_header_name.encode("utf-8")
+                truncation_like = len(encoded_raw_name) == 100 and pax_path.startswith(header_name)
                 if not truncation_like:
                     _fail(PAX_CONFLICT, "PAX path conflicts with the header path", pax_path)
             selected_name = pax_path

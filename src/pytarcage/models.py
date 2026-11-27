@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import namedtuple
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
@@ -50,30 +51,75 @@ def _boolean(value: object, key: str) -> bool:
     return value
 
 
-@dataclass(frozen=True)
-class TarPolicy:
+_POLICY_FIELD_NAMES = (
+    "max_compressed_bytes",
+    "max_uncompressed_bytes",
+    "max_entry_bytes",
+    "max_entries",
+    "max_depth",
+    "max_path_length",
+    "max_component_length",
+    "max_compression_ratio",
+    "max_metadata_bytes",
+    "allow_symlinks",
+    "allow_hardlinks",
+    "allow_special_files",
+    "allow_special_mode_bits",
+    "reject_duplicates",
+    "case_insensitive_duplicates",
+    "strict_eof",
+    "overwrite",
+    "preserve_permissions",
+)
+_TarPolicyBase = namedtuple("_TarPolicyBase", _POLICY_FIELD_NAMES)
+
+
+class TarPolicy(_TarPolicyBase):
     """Immutable fail-closed archive inspection and extraction policy."""
 
-    max_compressed_bytes: int = DEFAULT_MAX_COMPRESSED_BYTES
-    max_uncompressed_bytes: int = DEFAULT_MAX_UNCOMPRESSED_BYTES
-    max_entry_bytes: int = DEFAULT_MAX_ENTRY_BYTES
-    max_entries: int = DEFAULT_MAX_ENTRIES
-    max_depth: int = DEFAULT_MAX_DEPTH
-    max_path_length: int = DEFAULT_MAX_PATH_LENGTH
-    max_component_length: int = DEFAULT_MAX_COMPONENT_LENGTH
-    max_compression_ratio: float = DEFAULT_MAX_COMPRESSION_RATIO
-    max_metadata_bytes: int = DEFAULT_MAX_METADATA_BYTES
-    allow_symlinks: bool = False
-    allow_hardlinks: bool = False
-    allow_special_files: bool = False
-    allow_special_mode_bits: bool = False
-    reject_duplicates: bool = True
-    case_insensitive_duplicates: bool = True
-    strict_eof: bool = True
-    overwrite: bool = False
-    preserve_permissions: bool = False
+    __slots__ = ()
 
-    def __post_init__(self) -> None:
+    def __new__(
+        cls,
+        max_compressed_bytes: int = DEFAULT_MAX_COMPRESSED_BYTES,
+        max_uncompressed_bytes: int = DEFAULT_MAX_UNCOMPRESSED_BYTES,
+        max_entry_bytes: int = DEFAULT_MAX_ENTRY_BYTES,
+        max_entries: int = DEFAULT_MAX_ENTRIES,
+        max_depth: int = DEFAULT_MAX_DEPTH,
+        max_path_length: int = DEFAULT_MAX_PATH_LENGTH,
+        max_component_length: int = DEFAULT_MAX_COMPONENT_LENGTH,
+        max_compression_ratio: float = DEFAULT_MAX_COMPRESSION_RATIO,
+        max_metadata_bytes: int = DEFAULT_MAX_METADATA_BYTES,
+        allow_symlinks: bool = False,
+        allow_hardlinks: bool = False,
+        allow_special_files: bool = False,
+        allow_special_mode_bits: bool = False,
+        reject_duplicates: bool = True,
+        case_insensitive_duplicates: bool = True,
+        strict_eof: bool = True,
+        overwrite: bool = False,
+        preserve_permissions: bool = False,
+    ):
+        values = {
+            "max_compressed_bytes": max_compressed_bytes,
+            "max_uncompressed_bytes": max_uncompressed_bytes,
+            "max_entry_bytes": max_entry_bytes,
+            "max_entries": max_entries,
+            "max_depth": max_depth,
+            "max_path_length": max_path_length,
+            "max_component_length": max_component_length,
+            "max_compression_ratio": max_compression_ratio,
+            "max_metadata_bytes": max_metadata_bytes,
+            "allow_symlinks": allow_symlinks,
+            "allow_hardlinks": allow_hardlinks,
+            "allow_special_files": allow_special_files,
+            "allow_special_mode_bits": allow_special_mode_bits,
+            "reject_duplicates": reject_duplicates,
+            "case_insensitive_duplicates": case_insensitive_duplicates,
+            "strict_eof": strict_eof,
+            "overwrite": overwrite,
+            "preserve_permissions": preserve_permissions,
+        }
         for key in (
             "max_compressed_bytes",
             "max_uncompressed_bytes",
@@ -84,12 +130,8 @@ class TarPolicy:
             "max_component_length",
             "max_metadata_bytes",
         ):
-            object.__setattr__(self, key, _positive_int(getattr(self, key), key))
-        object.__setattr__(
-            self,
-            "max_compression_ratio",
-            _ratio(self.max_compression_ratio, "max_compression_ratio"),
-        )
+            values[key] = _positive_int(values[key], key)
+        values["max_compression_ratio"] = _ratio(values["max_compression_ratio"], "max_compression_ratio")
         for key in (
             "allow_symlinks",
             "allow_hardlinks",
@@ -101,9 +143,27 @@ class TarPolicy:
             "overwrite",
             "preserve_permissions",
         ):
-            object.__setattr__(self, key, _boolean(getattr(self, key), key))
-        if self.max_component_length > self.max_path_length:
-            _fail_options("max_component_length must not exceed max_path_length", self.max_component_length)
+            values[key] = _boolean(values[key], key)
+        if values["max_component_length"] > values["max_path_length"]:
+            _fail_options("max_component_length must not exceed max_path_length", values["max_component_length"])
+        return _TarPolicyBase.__new__(cls, *[values[key] for key in _POLICY_FIELD_NAMES])
+
+    @classmethod
+    def _make(cls, iterable):
+        return cls(*iterable)
+
+    def _replace(self, **updates):
+        unknown = set(updates) - set(_POLICY_FIELD_NAMES)
+        if unknown:
+            raise ValueError("Got unexpected field names: " + repr(sorted(unknown)))
+        values = self._asdict()
+        values.update(updates)
+        return type(self)(**values)
+
+    def replace(self, **updates):
+        """Return a validated copy with selected policy fields replaced."""
+
+        return self._replace(**updates)
 
 
 @dataclass(frozen=True)

@@ -24,8 +24,8 @@ from .errors import (
 )
 from .models import ExtractedFile, ExtractionReport, TarEntry, TarPolicy, TarReport
 from .parser import TarStreamParser
-from .paths import relative_target, validate_archive_path
-from .streams import make_source_factory, open_bounded_reader
+from .paths import collision_key, relative_target, validate_archive_path
+from .streams import make_source_factory, open_bounded_reader, read_path_snapshot
 
 _TEMP_COUNTER = itertools.count(1)
 _TEMP_COUNTER_LOCK = threading.Lock()
@@ -208,11 +208,16 @@ def _hardened_mode(mode: int, directory: bool, policy: TarPolicy) -> int:
 def _prepare_destination(dest_dir: object) -> str:
     if not isinstance(dest_dir, (str, os.PathLike)):
         raise TarInputError(INVALID_INPUT, "destination must be a filesystem path")
-    path = os.fspath(dest_dir)
+    try:
+        path = os.fspath(dest_dir)
+    except Exception as exc:
+        raise TarInputError(INVALID_INPUT, "destination path conversion failed with " + exc.__class__.__name__)
     if not isinstance(path, str) or path == "":
         raise TarInputError(INVALID_INPUT, "destination path must be non-empty text")
     try:
         info = os.lstat(path)
+    except ValueError:
+        raise TarInputError(INVALID_INPUT, "destination path is not valid for the filesystem")
     except OSError:
         raise _extraction_failure(EXTRACTION_FAILED, "destination directory does not exist or cannot be inspected", path)
     if stat.S_ISLNK(info.st_mode):
@@ -231,7 +236,8 @@ def _prepare_entries(
     policy: TarPolicy,
 ) -> Tuple[Dict[int, _PlannedEntry], Tuple[str, ...]]:
     planned: Dict[int, _PlannedEntry] = {}
-    planned_names = set()
+    planned_by_name: Dict[str, _PlannedEntry] = {}
+    collision_seen: Dict[str, str] = {}
     skipped: List[str] = []
     for entry in entries:
         if len(entry.path_segments) <= strip_components:
@@ -240,13 +246,22 @@ def _prepare_entries(
         segments = tuple(entry.path_segments[strip_components:])
         normalized = "/".join(segments)
         validate_archive_path(normalized, policy, entry.name)
-        if normalized in planned_names:
+        if normalized in planned_by_name:
             raise TarExtractionError(
                 EXTRACTION_COLLISION,
                 "strip_components makes two archive members occupy one destination path",
                 entry.name,
             )
-        planned_names.add(normalized)
+        folded = collision_key(segments)
+        previous = collision_seen.get(folded)
+        if previous is not None and previous != normalized and policy.case_insensitive_duplicates:
+            raise TarExtractionError(
+                EXTRACTION_COLLISION,
+                "strip_components makes two archive members collide under Unicode normalization or case folding",
+                entry.name,
+            )
+        if previous is None:
+            collision_seen[folded] = normalized
 
         link_segments: Tuple[str, ...] = tuple()
         link_target = ""
@@ -264,7 +279,20 @@ def _prepare_entries(
                 link_target = relative_target(tuple(segments[:-1]), link_segments)
                 if link_target == ".":
                     raise TarExtractionError(EXTRACTION_REFUSED, "symlink resolves to the extraction root", entry.name)
-        planned[entry.index] = _PlannedEntry(entry, segments, link_segments, link_target)
+        plan = _PlannedEntry(entry, segments, link_segments, link_target)
+        planned[entry.index] = plan
+        planned_by_name[normalized] = plan
+
+    for plan in planned.values():
+        for length in range(1, len(plan.segments)):
+            ancestor_text = "/".join(plan.segments[:length])
+            ancestor = planned_by_name.get(ancestor_text)
+            if ancestor is not None and ancestor.entry.kind != "directory":
+                raise TarExtractionError(
+                    EXTRACTION_COLLISION,
+                    "strip_components makes a non-directory member into a path ancestor",
+                    plan.entry.name,
+                )
     return planned, tuple(skipped)
 
 
@@ -453,9 +481,9 @@ def extract_tar(
 ) -> ExtractionReport:
     """Extract only after a complete safe pre-flight inspection.
 
-    Extraction parses the same input a second time and compares the compressed
-    source digest, so a path or stream cannot be swapped between verification
-    and writing without failing closed.
+    Path input is snapshotted once under the compressed-byte cap before the
+    pre-flight pass. Extraction then parses the same immutable bytes twice and
+    compares the compressed source digest as defense in depth.
     """
 
     if isinstance(strip_components, bool) or not isinstance(strip_components, int) or strip_components < 0:
@@ -463,6 +491,8 @@ def extract_tar(
     if not isinstance(dry_run, bool):
         raise TarExtractionError(INVALID_OPTIONS, "dry_run must be a boolean")
     resolved = resolve_policy(policy, options)
+    if isinstance(source, (str, os.PathLike)):
+        source = read_path_snapshot(source, resolved)
     root = _prepare_destination(dest_dir)
     factory = make_source_factory(source, resolved)
     report = _inspect_factory(factory, resolved)

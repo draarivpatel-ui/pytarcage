@@ -93,6 +93,16 @@ def _add_symlink_structure_tests() -> None:
         self.assertSafe(archive, allow_symlinks=True)
     TestSymlinkInspection.test_symlink_chain_inside_accepted = symlink_chain_inside_accepted
 
+    def symlink_indirect_descendant_cycle_rejected(self):
+        archive = make_tar([sym_entry("a", "b"), sym_entry("b", "a/child")])
+        self.assertHasFinding(archive, "PYTARCAGE_LINK_CYCLE", allow_symlinks=True)
+    TestSymlinkInspection.test_symlink_indirect_descendant_cycle_rejected = symlink_indirect_descendant_cycle_rejected
+
+    def symlink_nested_target_chain_inside_accepted(self):
+        archive = make_tar([file_entry("f"), sym_entry("a", "b"), sym_entry("b", "c/f"), dir_entry("c"), file_entry("c/f")])
+        self.assertSafe(archive, allow_symlinks=True)
+    TestSymlinkInspection.test_symlink_nested_target_chain_inside_accepted = symlink_nested_target_chain_inside_accepted
+
     def symlink_may_point_to_missing_inside_path(self):
         archive = make_tar([sym_entry("s", "missing-but-inside")])
         self.assertSafe(archive, allow_symlinks=True)

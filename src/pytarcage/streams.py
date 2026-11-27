@@ -18,6 +18,7 @@ from .errors import (
     RATIO_LIMIT,
     TRUNCATED,
     UNCOMPRESSED_LIMIT,
+    TarCageError,
     TarInputError,
     TarResourceError,
     raise_typed,
@@ -38,13 +39,21 @@ class _CountingReader:
     def read(self, size: int) -> bytes:
         if size < 0:
             size = _INPUT_CHUNK
-        data = self.raw.read(size)  # type: ignore[attr-defined]
+        try:
+            data = self.raw.read(size)  # type: ignore[attr-defined]
+        except TarInputError:
+            raise
+        except Exception as exc:
+            raise TarInputError(INVALID_INPUT, "source stream read failed with " + exc.__class__.__name__)
         if data is None:
             raise TarInputError(INVALID_INPUT, "source stream returned None")
-        if isinstance(data, memoryview):
-            data = data.tobytes()
-        elif isinstance(data, bytearray):
-            data = bytes(data)
+        try:
+            if isinstance(data, memoryview):
+                data = data.tobytes()
+            elif isinstance(data, bytearray):
+                data = bytes(data)
+        except Exception as exc:
+            raise TarInputError(INVALID_INPUT, "source stream byte conversion failed with " + exc.__class__.__name__)
         if not isinstance(data, bytes):
             raise TarInputError(INVALID_INPUT, "source stream must return bytes")
         if self.compressed_bytes + len(data) > self.policy.max_compressed_bytes:
@@ -60,7 +69,10 @@ class _CountingReader:
     def close(self) -> None:
         close = getattr(self.raw, "close", None)
         if close is not None:
-            close()
+            try:
+                close()
+            except Exception as exc:
+                raise TarInputError(INVALID_INPUT, "source stream close failed with " + exc.__class__.__name__)
 
 
 class _PrependReader:
@@ -287,8 +299,18 @@ class _PathSourceFactory:
     def open(self) -> object:
         try:
             return open(self.path, "rb", buffering=0)
-        except OSError:
+        except (OSError, ValueError):
             raise TarInputError(INVALID_INPUT, "could not open tar source file")
+
+
+def _coerce_path_text(value: object) -> str:
+    try:
+        path = os.fspath(value)
+    except Exception as exc:
+        raise TarInputError(INVALID_INPUT, "tar source path conversion failed with " + exc.__class__.__name__)
+    if not isinstance(path, str) or path == "":
+        raise TarInputError(INVALID_INPUT, "tar source path must be non-empty text")
+    return path
 
 
 def _byte_length(value: object) -> int:
@@ -300,44 +322,83 @@ def _byte_length(value: object) -> int:
 
 
 def _copy_capped(value: object, policy: TarPolicy) -> bytes:
-    length = _byte_length(value)
+    try:
+        length = _byte_length(value)
+    except TarInputError:
+        raise
+    except Exception as exc:
+        raise TarInputError(INVALID_INPUT, "input length inspection failed with " + exc.__class__.__name__)
     if length > policy.max_compressed_bytes:
         raise TarResourceError(COMPRESSED_LIMIT, "input object exceeds max_compressed_bytes before copying")
     if isinstance(value, bytes):
         return value
-    return bytes(value)  # type: ignore[arg-type]
+    try:
+        return bytes(value)  # type: ignore[arg-type]
+    except Exception as exc:
+        raise TarInputError(INVALID_INPUT, "input byte conversion failed with " + exc.__class__.__name__)
 
 
 def _read_stream_capped(stream: object, policy: TarPolicy) -> bytes:
     pieces = []
     total = 0
-    while True:
-        remaining = policy.max_compressed_bytes - total
-        if remaining == 0:
-            probe = stream.read(1)  # type: ignore[attr-defined]
-            if probe:
-                raise TarResourceError(COMPRESSED_LIMIT, "source stream exceeds max_compressed_bytes")
-            break
-        chunk = stream.read(min(_OUTPUT_CHUNK, remaining + 1))  # type: ignore[attr-defined]
+
+    def read_piece(size: int) -> object:
+        try:
+            return stream.read(size)  # type: ignore[attr-defined]
+        except TarCageError:
+            raise
+        except Exception as exc:
+            raise TarInputError(INVALID_INPUT, "source stream read failed with " + exc.__class__.__name__)
+
+    def coerce_piece(chunk: object) -> bytes:
         if chunk is None:
             raise TarInputError(INVALID_INPUT, "source stream returned None")
-        if isinstance(chunk, memoryview):
-            if total + chunk.nbytes > policy.max_compressed_bytes:
-                raise TarResourceError(COMPRESSED_LIMIT, "source stream exceeds max_compressed_bytes")
-            chunk = chunk.tobytes()
-        elif isinstance(chunk, bytearray):
-            if total + len(chunk) > policy.max_compressed_bytes:
-                raise TarResourceError(COMPRESSED_LIMIT, "source stream exceeds max_compressed_bytes")
-            chunk = bytes(chunk)
+        try:
+            if isinstance(chunk, memoryview):
+                if total + chunk.nbytes > policy.max_compressed_bytes:
+                    raise TarResourceError(COMPRESSED_LIMIT, "source stream exceeds max_compressed_bytes")
+                chunk = chunk.tobytes()
+            elif isinstance(chunk, bytearray):
+                if total + len(chunk) > policy.max_compressed_bytes:
+                    raise TarResourceError(COMPRESSED_LIMIT, "source stream exceeds max_compressed_bytes")
+                chunk = bytes(chunk)
+        except TarCageError:
+            raise
+        except Exception as exc:
+            raise TarInputError(INVALID_INPUT, "source stream byte conversion failed with " + exc.__class__.__name__)
         if not isinstance(chunk, bytes):
             raise TarInputError(INVALID_INPUT, "source stream must return bytes")
         if total + len(chunk) > policy.max_compressed_bytes:
             raise TarResourceError(COMPRESSED_LIMIT, "source stream exceeds max_compressed_bytes")
+        return chunk
+
+    while True:
+        remaining = policy.max_compressed_bytes - total
+        if remaining == 0:
+            probe = coerce_piece(read_piece(1))
+            if probe:
+                raise TarResourceError(COMPRESSED_LIMIT, "source stream exceeds max_compressed_bytes")
+            break
+        chunk = coerce_piece(read_piece(min(_OUTPUT_CHUNK, remaining + 1)))
         if not chunk:
             break
         pieces.append(chunk)
         total += len(chunk)
     return b"".join(pieces)
+
+
+def read_path_snapshot(source: object, policy: TarPolicy) -> bytes:
+    """Read one capped immutable snapshot of a filesystem path source."""
+
+    path = _coerce_path_text(source)
+    raw = _PathSourceFactory(path).open()
+    try:
+        return _read_stream_capped(raw, policy)
+    finally:
+        try:
+            raw.close()
+        except Exception:
+            pass
 
 
 def make_source_factory(source: object, policy: TarPolicy) -> object:
@@ -346,12 +407,14 @@ def make_source_factory(source: object, policy: TarPolicy) -> object:
     if isinstance(source, (bytes, bytearray, memoryview)):
         return _BytesSourceFactory(_copy_capped(source, policy))
     if isinstance(source, (str, os.PathLike)):
-        path = os.fspath(source)
-        if not isinstance(path, str) or path == "":
-            raise TarInputError(INVALID_INPUT, "tar source path must be non-empty text")
-        return _PathSourceFactory(path)
-    read = getattr(source, "read", None)
+        return _PathSourceFactory(_coerce_path_text(source))
+    try:
+        read = getattr(source, "read", None)
+    except Exception as exc:
+        raise TarInputError(INVALID_INPUT, "tar source inspection failed with " + exc.__class__.__name__)
     if read is not None:
+        if not callable(read):
+            raise TarInputError(INVALID_INPUT, "tar source read attribute is not callable")
         return _BytesSourceFactory(_read_stream_capped(source, policy))
     raise TarInputError(INVALID_INPUT, "tar input must be bytes, a path, or a binary stream")
 

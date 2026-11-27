@@ -22,11 +22,19 @@ def neutralize_text(value: object) -> str:
     for char in text:
         code = ord(char)
         category = unicodedata.category(char)
-        if code < 32 or code == 127 or category in ("Cf", "Cs") or char in ("\u2028", "\u2029"):
+        if category == "Cc" or code == 127 or category in ("Cf", "Cs") or char in ("\u2028", "\u2029"):
             output.append("\\u%04X" % code)
         else:
             output.append(char)
     return "".join(output)
+
+
+class NeutralizingArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that cannot write hostile control text to a terminal."""
+
+    def error(self, message: str) -> None:
+        self.print_usage(sys.stderr)
+        self.exit(2, neutralize_text(self.prog) + ": error: " + neutralize_text(message) + "\n")
 
 
 def _positive_int(text: str) -> int:
@@ -60,7 +68,7 @@ def _ratio(text: str) -> float:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = NeutralizingArgumentParser(
         prog="pytarcage",
         description="Inspect and safely extract tar archives with fail-closed security limits.",
     )

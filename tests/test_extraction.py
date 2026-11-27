@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import gzip
+import importlib
 import os
 import stat
 import tempfile
 import unittest
+import unittest.mock
 
 from pytarcage import TarCageError, TarPolicy, extract_tar
 
@@ -128,6 +130,24 @@ def _add_strip_tests() -> None:
                 extract_tar(archive, root, strip_components=1)
             self.assertEqual("PYTARCAGE_EXTRACTION_COLLISION", caught.exception.code)
     TestStripComponents.test_strip_collision_rejected = test_strip_collision_rejected
+
+    def test_strip_file_ancestor_collision_rejected_before_writes(self):
+        archive = make_tar([file_entry("a/same", b"1"), file_entry("b/same/child", b"2")])
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaises(TarCageError) as caught:
+                extract_tar(archive, root, strip_components=1)
+            self.assertEqual("PYTARCAGE_EXTRACTION_COLLISION", caught.exception.code)
+            self.assertEqual([], os.listdir(root))
+    TestStripComponents.test_strip_file_ancestor_collision_rejected_before_writes = test_strip_file_ancestor_collision_rejected_before_writes
+
+    def test_strip_case_collision_rejected_before_writes(self):
+        archive = make_tar([file_entry("a/Foo", b"1"), file_entry("b/foo", b"2")])
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaises(TarCageError) as caught:
+                extract_tar(archive, root, strip_components=1)
+            self.assertEqual("PYTARCAGE_EXTRACTION_COLLISION", caught.exception.code)
+            self.assertEqual([], os.listdir(root))
+    TestStripComponents.test_strip_case_collision_rejected_before_writes = test_strip_case_collision_rejected_before_writes
 
     def test_negative_strip_rejected(self):
         with tempfile.TemporaryDirectory() as root:
@@ -276,6 +296,31 @@ def _add_mode_tests() -> None:
 
 
 _add_mode_tests()
+
+
+class TestExtractionSourceSnapshot(ExtractionCase):
+    def test_path_source_is_snapshotted_before_both_passes(self):
+        good = simple_file_tar("good", b"good")
+        evil = simple_file_tar("evil", b"evil")
+        extract_module = importlib.import_module("pytarcage.extract")
+        real_inspect_factory = extract_module._inspect_factory
+        with tempfile.TemporaryDirectory() as source_dir, tempfile.TemporaryDirectory() as root:
+            source_path = os.path.join(source_dir, "archive.tar")
+            with open(source_path, "wb") as handle:
+                handle.write(good)
+
+            def replace_after_first_pass(factory, policy):
+                report = real_inspect_factory(factory, policy)
+                with open(source_path, "wb") as handle:
+                    handle.write(evil)
+                return report
+
+            with unittest.mock.patch.object(extract_module, "_inspect_factory", side_effect=replace_after_first_pass):
+                result = extract_tar(source_path, root)
+            self.assertEqual(1, result.files_written)
+            with open(os.path.join(root, "good"), "rb") as handle:
+                self.assertEqual(b"good", handle.read())
+            self.assertFalse(os.path.exists(os.path.join(root, "evil")))
 
 
 class TestLinkExtraction(ExtractionCase):

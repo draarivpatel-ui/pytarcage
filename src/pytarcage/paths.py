@@ -32,6 +32,8 @@ _WINDOWS_RESERVED = frozenset(
         "PRN",
         "AUX",
         "NUL",
+        "CONIN$",
+        "CONOUT$",
         "COM1",
         "COM2",
         "COM3",
@@ -41,6 +43,9 @@ _WINDOWS_RESERVED = frozenset(
         "COM7",
         "COM8",
         "COM9",
+        "COM¹",
+        "COM²",
+        "COM³",
         "LPT1",
         "LPT2",
         "LPT3",
@@ -50,6 +55,9 @@ _WINDOWS_RESERVED = frozenset(
         "LPT7",
         "LPT8",
         "LPT9",
+        "LPT¹",
+        "LPT²",
+        "LPT³",
     ]
 )
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")

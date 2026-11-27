@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 from typing import Dict, List, Optional, Tuple
 
 from .errors import (
@@ -40,14 +39,14 @@ def resolve_policy(policy: Optional[TarPolicy] = None, options: Optional[Dict[st
     if not options:
         return resolved
     updates: Dict[str, object] = {}
-    valid = set(TarPolicy.__dataclass_fields__)
+    valid = set(TarPolicy._fields)
     for key, value in options.items():
         key = _OPTION_ALIASES.get(key, key)
         if key not in valid:
             raise TarOptionError(INVALID_OPTIONS, "unknown policy option " + repr(key), repr(value))
         updates[key] = value
     try:
-        return dataclasses.replace(resolved, **updates)
+        return resolved._replace(**updates)
     except TypeError as exc:
         raise TarOptionError(INVALID_OPTIONS, "invalid policy override: " + str(exc))
 
@@ -150,12 +149,18 @@ def _cross_validate_entries(entries: Tuple[TarEntry, ...], policy: TarPolicy) ->
 
     symlink_by_path = {entry.normalized_name: entry for entry in entries if entry.kind == "symlink"}
 
+    def first_symlink_prefix(segments: Tuple[str, ...]) -> Optional[TarEntry]:
+        for length in range(1, len(segments) + 1):
+            target = symlink_by_path.get(_path_text(segments[:length]))
+            if target is not None:
+                return target
+        return None
+
     def symlink_cycle(start_entry: TarEntry) -> bool:
         seen = set()
         current = start_entry
         while True:
-            target_text = _path_text(current.link_segments)
-            target = symlink_by_path.get(target_text)
+            target = first_symlink_prefix(current.link_segments)
             if target is None:
                 return False
             if target.normalized_name in seen or target.normalized_name == start_entry.normalized_name:
