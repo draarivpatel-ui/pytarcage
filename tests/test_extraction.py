@@ -352,6 +352,24 @@ def _add_link_extraction_tests() -> None:
         self.assertTrue(os.path.isfile(os.path.join(root, "hard")))
     TestLinkExtraction.test_forward_hardlink_created_after_source = forward_hardlink_created_after_source
 
+    def reverse_hardlink_chain_created_in_dependency_order(self):
+        archive = make_tar([
+            hard_entry("h1", "h2"),
+            hard_entry("h2", "target"),
+            file_entry("target", b"chain-data"),
+        ])
+        self.assertSafe(archive, allow_hardlinks=True)
+        result, root = self.extract_to_temp(archive, policy=policy)
+        self.assertEqual(2, result.links_created)
+        paths = [os.path.join(root, name) for name in ("h1", "h2", "target")]
+        inodes = [os.lstat(path).st_ino for path in paths]
+        self.assertEqual(inodes[2], inodes[0])
+        self.assertEqual(inodes[2], inodes[1])
+        for path in paths:
+            with open(path, "rb") as handle:
+                self.assertEqual(b"chain-data", handle.read())
+    TestLinkExtraction.test_reverse_hardlink_chain_created_in_dependency_order = reverse_hardlink_chain_created_in_dependency_order
+
     def symlink_inside_subdirectory(self):
         archive = make_tar([file_entry("target", b"data"), sym_entry("dir/link", "../target")])
         result, root = self.extract_to_temp(archive, policy=policy)

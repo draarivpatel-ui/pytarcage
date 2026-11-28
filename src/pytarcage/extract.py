@@ -371,6 +371,40 @@ def _check_new_link_destination(destination: str) -> None:
         raise _extraction_failure(EXTRACTION_COLLISION, "link destination already exists", destination)
 
 
+def _order_hardlinks(links_pending: List[_PlannedEntry]) -> List[_PlannedEntry]:
+    hardlinks = [plan for plan in links_pending if plan.entry.kind == "hardlink"]
+    hardlink_names = {plan.name for plan in hardlinks}
+    dependents: Dict[str, List[_PlannedEntry]] = {}
+    dependency_counts: Dict[str, int] = {}
+    ready: List[_PlannedEntry] = []
+    for plan in hardlinks:
+        depends_on_hardlink = plan.link_target in hardlink_names
+        dependency_counts[plan.name] = 1 if depends_on_hardlink else 0
+        if depends_on_hardlink:
+            dependents.setdefault(plan.link_target, []).append(plan)
+        else:
+            ready.append(plan)
+
+    ordered: List[_PlannedEntry] = []
+    ready_index = 0
+    while ready_index < len(ready):
+        plan = ready[ready_index]
+        ready_index += 1
+        ordered.append(plan)
+        for dependent in dependents.get(plan.name, []):
+            dependency_counts[dependent.name] -= 1
+            if dependency_counts[dependent.name] == 0:
+                ready.append(dependent)
+
+    if len(ordered) != len(hardlinks):
+        raise TarExtractionError(
+            EXTRACTION_COLLISION,
+            "hardlink dependency order could not be resolved after pre-flight inspection",
+            hardlinks[0].entry.name if hardlinks else None,
+        )
+    return ordered
+
+
 def _create_hardlink(plan: _PlannedEntry, root: str, created_directories: set) -> str:
     parent_segments = tuple(plan.segments[:-1])
     _ensure_directory_path(root, parent_segments, created_directories)
@@ -549,10 +583,9 @@ def extract_tar(
 
     hardlink_count = 0
     symlink_count = 0
-    for plan in links_pending:
-        if plan.entry.kind == "hardlink":
-            _create_hardlink(plan, root, created_directories)
-            hardlink_count += 1
+    for plan in _order_hardlinks(links_pending):
+        _create_hardlink(plan, root, created_directories)
+        hardlink_count += 1
     for plan in links_pending:
         if plan.entry.kind == "symlink":
             _create_symlink(plan, root, created_directories)
